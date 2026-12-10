@@ -1,30 +1,19 @@
 use gtk4::{
-    Align, DropTargetAsync, Frame, Label, ListBox,
+    Align, DropTargetAsync, Frame, Label,
     gdk::{ContentFormats, DragAction, FileList},
     gio::{Cancellable, File, prelude::FileExt},
     glib::{Priority, types::StaticType},
     prelude::{FrameExt, WidgetExt},
 };
-use std::sync::{Arc, Mutex};
 
-use crate::state::{DropItem, ItemData, StateLocation};
-use crate::{
-    config::action::{Action, OnDrop},
-    ui::add_row_to_list,
-};
+use crate::config::action::Action;
+use crate::state::{DropItem, ItemData};
 use crate::{debug, error};
 
 pub struct Card {}
 
 impl Card {
-    pub fn new(
-        action: Action,
-        items: Arc<Mutex<Vec<DropItem>>>,
-        list_box: ListBox,
-        save: StateLocation,
-        placeholder: Label,
-        keep_text: bool,
-    ) -> Frame {
+    pub fn new(action: Action) -> Frame {
         let card = Frame::builder()
             .css_classes(["action-card", "card"])
             .build();
@@ -67,10 +56,6 @@ impl Card {
             }
 
             let action_clone = action.clone();
-            let items_clone = items.clone();
-            let list_box_clone = list_box.clone();
-            let save_clone = save.clone();
-            let placeholder_clone = placeholder.clone();
 
             // Handler
             let handle_dropped_items = move |drops: Vec<DropItem>| {
@@ -129,56 +114,6 @@ impl Card {
                         Ok(_) => debug!("Executed command: {:?}", processed),
                         Err(e) => error!("Failed to execute command: {}", e),
                     }
-                }
-
-                let mut changed = false;
-                let mut list = items_clone.lock().expect("Failed to lock list.");
-                match action_clone.on_drop {
-                    OnDrop::RemoveFromList => {
-                        for dropped in &drops {
-                            let orig_len = list.len();
-                            list.retain(|i| i != dropped);
-                            if list.len() != orig_len {
-                                changed = true;
-                            }
-                        }
-                    }
-                    OnDrop::RemoveFirstFromList => {
-                        for dropped in &drops {
-                            if let Some(pos) = list.iter().position(|i| i == dropped) {
-                                list.remove(pos);
-                                changed = true;
-                            }
-                        }
-                    }
-                    OnDrop::AddToList => {
-                        for dropped in &drops {
-                            list.push(dropped.clone());
-                            changed = true;
-                        }
-                    }
-                    OnDrop::AddToListUnique => {
-                        for dropped in &drops {
-                            if !list.contains(dropped) {
-                                list.push(dropped.clone());
-                                changed = true;
-                            }
-                        }
-                    }
-                    OnDrop::NoAction => {}
-                }
-
-                if changed {
-                    let list = items_clone.lock().unwrap();
-                    for item in list.iter() {
-                        add_row_to_list(&list_box_clone, &items_clone, item.clone());
-                    }
-                    if !list.is_empty() && !keep_text {
-                        placeholder_clone.set_visible(false);
-                    } else if list.is_empty() {
-                        placeholder_clone.set_visible(true);
-                    }
-                    save_clone.write_state(&list);
                 }
             };
 

@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use crate::config::action::{Action, OnDrop};
+use crate::config::action::Action;
 
 pub mod action;
 pub mod io;
@@ -64,7 +64,6 @@ impl Default for Config {
                     "%HOME/Downloads/".to_string(),
                 ],
                 concat: " ".to_string(),
-                on_drop: OnDrop::NoAction,
                 block_self_drop: false,
             }],
         }

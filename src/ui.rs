@@ -150,15 +150,7 @@ pub fn build_ui(
     let cards_box = Box::new(Orientation::Horizontal, 0);
     cards_box.set_halign(Align::Center);
     for action in config.actions {
-        let card = Card::new(
-            action,
-            items.clone(),
-            list_box.clone(),
-            save.clone(),
-            placeholder.clone(),
-            config.keep_text,
-        );
-        cards_box.append(&card);
+        cards_box.append(&Card::new(action));
     }
 
     vbox.append(&cards_box);
