@@ -1,6 +1,7 @@
 pub mod data;
 use std::{fs, path::PathBuf};
 
+use gtk4::gio::{File, prelude::FileExt};
 use serde::{Deserialize, Serialize};
 
 pub use crate::state::data::ItemData;
@@ -12,42 +13,35 @@ pub struct DropItem {
     pub display_name: String,
     pub item: ItemData,
 }
+impl DropItem {
+    pub fn new(file: &File) -> DropItem {
+        let uri = file.uri().to_string();
+        let name = file
+            .basename()
+            .map(|p| p.display().to_string())
+            .unwrap_or_else(|| uri.clone());
+        DropItem {
+            display_name: name,
+            item: if file.path().map_or(false, |p| p.is_dir()) {
+                ItemData::Dir(uri)
+            } else {
+                ItemData::File(uri)
+            },
+        }
+    }
+}
 
 #[derive(Clone)]
 pub enum StateLocation {
-    NoSave,
-    Temporary,
-    Persistent(PathBuf),
-    PersistentDefault,
-    ReadOnly(PathBuf),
+    Directory(PathBuf),
+    Free(Option<PathBuf>),
 }
 
 impl StateLocation {
     fn get_save_location(&self) -> Option<PathBuf> {
-        match &self {
-            StateLocation::NoSave => None,
-            StateLocation::Temporary => Some(PathBuf::from("/tmp/dragevac/state.json")),
-            StateLocation::ReadOnly(path_buf) | StateLocation::Persistent(path_buf) => {
-                Some(path_buf.to_path_buf())
-            }
-            StateLocation::PersistentDefault => Some(
-                match env::var("XDG_DATA_HOME") {
-                    Ok(home) => PathBuf::from(home),
-                    Err(e) => {
-                        error!(
-                            "Failed go get XDG_DATA_HOME ({}). Falling back to $HOME/.local/state.",
-                            e.to_string()
-                        );
-                        if let Ok(p) = env::var("HOME") {
-                            PathBuf::from(p).join(".local/state")
-                        } else {
-                            error!("Failed go get HOME ({}).", e.to_string());
-                            return None;
-                        }
-                    }
-                }
-                .join("dragevac/state.json"),
-            ),
+        match self {
+            StateLocation::Directory(_) => None,
+            StateLocation::Free(path) => path.clone(),
         }
     }
     pub fn load_state(&self) -> Vec<DropItem> {
@@ -72,9 +66,6 @@ impl StateLocation {
         }
     }
     pub fn write_state(&self, state: &[DropItem]) {
-        if matches!(self, StateLocation::ReadOnly(_)) {
-            return;
-        }
         let Some(p) = self.get_save_location() else {
             return;
         };

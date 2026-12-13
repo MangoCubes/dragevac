@@ -4,18 +4,20 @@ use serde::{Deserialize, Serialize};
 pub enum ItemData {
     File(String),
     Dir(String),
+    Text(String),
 }
 
 impl ItemData {
     pub fn mime(&self) -> &'static str {
         match self {
             ItemData::File(_) | ItemData::Dir(_) => "text/uri-list",
+            ItemData::Text(_) => "text/plain",
         }
     }
 
     pub fn uri(&self) -> &str {
         match self {
-            ItemData::File(u) | ItemData::Dir(u) => u,
+            ItemData::File(u) | ItemData::Dir(u) | ItemData::Text(u) => u,
         }
     }
 

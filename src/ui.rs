@@ -1,13 +1,11 @@
 mod card;
 mod list;
 
-use std::fs;
-
 use gtk4::gdk::{ContentFormats, Display, DragAction, FileList, Key};
 use gtk4::gio::Cancellable;
 use gtk4::gio::prelude::ApplicationExt;
 use gtk4::glib::{self, Priority, Propagation};
-use gtk4::prelude::{BoxExt, FileExt, GtkWindowExt, StaticType, WidgetExt};
+use gtk4::prelude::{BoxExt, GtkWindowExt, StaticType, WidgetExt};
 use gtk4::{Align, Box, PolicyType, ScrolledWindow, Separator};
 use gtk4::{
     Application, ApplicationWindow, CssProvider, DropTargetAsync, EventControllerKey, Label,
@@ -15,10 +13,11 @@ use gtk4::{
 };
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
+use std::sync::{Arc, Mutex};
 
 use crate::config::io::load_config;
-use crate::helper::list_dir;
+use crate::helper::{copy_into, list_dir};
 use crate::state::{DropItem, ItemData, StateLocation};
 use crate::ui::card::Card;
 use crate::ui::list::ItemList;
@@ -28,26 +27,19 @@ pub fn build_ui(
     app: &Application,
     config_path: Option<&Path>,
     save: StateLocation,
-    load_paths: Vec<PathBuf>,
-    load_dirs: Vec<PathBuf>,
+    readonly: bool,
 ) {
     let config = load_config(config_path);
-    let mut state = save.load_state();
-    for path in load_paths {
-        if let Ok(s) = fs::read_to_string(&path) {
-            match serde_json::from_str::<Vec<DropItem>>(&s) {
-                Ok(items) => state.extend(items),
-                Err(e) => error!("Failed to parse load file: {}", e),
-            }
-        } else {
-            error!("Failed to read load file: {:?}", path);
-        }
-    }
-
-    load_dirs.into_iter().for_each(|d| match list_dir(&d) {
-        Ok(mut items) => state.append(&mut items),
-        Err(err) => error!("{}", err),
-    });
+    let (directory, state) = match &save {
+        StateLocation::Directory(path) => (
+            Some(Arc::new(Mutex::new(path.clone()))),
+            list_dir(path).unwrap_or_else(|err| {
+                error!("{}", err);
+                vec![]
+            }),
+        ),
+        StateLocation::Free(_) => (None, save.load_state()),
+    };
 
     debug!("Loaded config: {:?}", config);
     debug!("Loaded state: {:?}", state);
@@ -134,7 +126,7 @@ pub fn build_ui(
 
     vbox.append(&cards_box);
 
-    if !matches!(save, StateLocation::ReadOnly(_)) {
+    if !readonly {
         let drop_target = DropTargetAsync::new(Some(combined_formats), DragAction::COPY);
 
         drop_target.connect_drop(move |_target, drop, _x, _y| {
@@ -161,31 +153,37 @@ pub fn build_ui(
                     Priority::DEFAULT,
                     None::<&Cancellable>,
                     move |result| match result {
-                        Ok(fl) => {
-                            let file_list: FileList = fl.get().unwrap();
-                            for file in file_list.files() {
-                                let uri = file.uri().to_string();
-                                let name = file
-                                    .basename()
-                                    .map(|p| p.display().to_string())
-                                    .unwrap_or_else(|| uri.clone());
-                                let item = DropItem {
-                                    display_name: name,
-                                    item: if file.path().map_or(false, |p| p.is_dir()) {
-                                        ItemData::Dir(uri)
+                        Ok(val) => {
+                            let action = match val.get::<FileList>() {
+                                Ok(fl) => {
+                                    let items: Vec<DropItem> = fl
+                                        .files()
+                                        .iter()
+                                        .filter_map(|file| match &save2 {
+                                            StateLocation::Directory(dir) => copy_into(file, dir)
+                                                .inspect_err(|err| error!("{}", err))
+                                                .ok(),
+                                            StateLocation::Free(_) => Some(file.clone()),
+                                        })
+                                        .map(|file| DropItem::new(&file))
+                                        .collect();
+                                    if !items.is_empty() {
+                                        list_box2.add_items(items);
+                                        if !config.keep_text {
+                                            placeholder2.set_visible(false);
+                                        }
+                                        DragAction::COPY
                                     } else {
-                                        ItemData::File(uri)
-                                    },
-                                };
-                                list_box2.add_items(vec![item]);
-                                save2.write_state(&list_box2.items.borrow());
-                            }
+                                        DragAction::empty()
+                                    }
+                                }
+                                Err(e) => {
+                                    error!("{}", e);
+                                    DragAction::empty()
+                                }
+                            };
 
-                            if !config.keep_text {
-                                placeholder2.set_visible(false);
-                            }
-
-                            drop_ref2.finish(DragAction::COPY);
+                            drop_ref2.finish(action);
                         }
                         Err(err) => {
                             error!("Failed to read dropped files: {err}");
@@ -193,6 +191,9 @@ pub fn build_ui(
                         }
                     },
                 );
+            } else if matches!(save2, StateLocation::Directory(_)) {
+                drop_ref2.finish(DragAction::empty());
+                return false;
             } else {
                 // Dropped item is text
                 debug!("Text drop detected.");
@@ -210,7 +211,7 @@ pub fn build_ui(
 
                             let item = DropItem {
                                 display_name: text.clone(),
-                                item: ItemData::File(text),
+                                item: ItemData::Text(text),
                             };
 
                             list_box2.add_items(vec![item]);
