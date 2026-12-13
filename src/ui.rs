@@ -1,30 +1,27 @@
 mod card;
-use std::fs;
-use std::sync::{Arc, Mutex};
+mod list;
 
-use gtk4::gdk::{
-    ContentFormats, ContentProvider, Display, DragAction, FileList, Key, ModifierType,
-};
+use std::fs;
+
+use gtk4::gdk::{ContentFormats, Display, DragAction, FileList, Key};
+use gtk4::gio::Cancellable;
 use gtk4::gio::prelude::ApplicationExt;
-use gtk4::gio::{Cancellable, File};
-use gtk4::glib::value::ToValue;
-use gtk4::glib::{self, Bytes, Priority, Propagation};
-use gtk4::prelude::{
-    BoxExt, EventControllerExt, FileExt, GestureExt, GtkWindowExt, ListBoxRowExt, StaticType,
-    WidgetExt,
-};
-use gtk4::{Align, Box, EventSequenceState, PolicyType, ScrolledWindow, SelectionMode, Separator};
+use gtk4::glib::{self, Priority, Propagation};
+use gtk4::prelude::{BoxExt, FileExt, GtkWindowExt, StaticType, WidgetExt};
+use gtk4::{Align, Box, PolicyType, ScrolledWindow, Separator};
 use gtk4::{
-    Application, ApplicationWindow, CssProvider, DragSource, DropTargetAsync, EventControllerKey,
-    GestureClick, Label, ListBox, Orientation,
+    Application, ApplicationWindow, CssProvider, DropTargetAsync, EventControllerKey, Label,
+    Orientation,
 };
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 
 use std::path::{Path, PathBuf};
 
 use crate::config::io::load_config;
+use crate::helper::list_dir;
 use crate::state::{DropItem, ItemData, StateLocation};
 use crate::ui::card::Card;
+use crate::ui::list::ItemList;
 use crate::{debug, error};
 
 pub fn build_ui(
@@ -102,40 +99,22 @@ pub fn build_ui(
 
     window.add_controller(key_controller);
 
-    let items = Arc::new(Mutex::new(state.clone()));
-
     let vbox = Box::new(Orientation::Vertical, 0);
 
     let placeholder = Label::new(Some(&config.empty_text));
+
     if !state.is_empty() && !config.keep_text {
         placeholder.set_visible(false);
     }
 
-    let list_box = ListBox::new();
-    list_box.set_selection_mode(SelectionMode::Multiple);
-
-    for item in state {
-        add_row_to_list(&list_box, &items, item);
-    }
-
-    let click_controller = GestureClick::new();
-    let lb2 = list_box.clone();
-    click_controller.connect_released(move |gesture, _, _, _| {
-        if !gesture
-            .current_event_state()
-            .contains(ModifierType::CONTROL_MASK)
-        {
-            lb2.unselect_all();
-        }
-    });
-    list_box.add_controller(click_controller);
+    let list = ItemList::new(state);
 
     vbox.append(&placeholder);
 
     let scroll = ScrolledWindow::builder()
         .hscrollbar_policy(PolicyType::Never)
         .vscrollbar_policy(PolicyType::Automatic)
-        .child(&list_box)
+        .child(&list.list_box)
         .build();
     scroll.set_size_request(-1, config.list_height);
     vbox.append(&scroll);
@@ -169,8 +148,7 @@ pub fn build_ui(
             let formats = drop.formats();
             let is_file = formats.contains_type(FileList::static_type());
 
-            let items2 = items.clone();
-            let list_box2 = list_box.clone();
+            let list_box2 = list.clone();
             let placeholder2 = placeholder.clone();
             let drop_ref2 = drop.clone();
             let save2 = save.clone();
@@ -199,13 +177,8 @@ pub fn build_ui(
                                         ItemData::File(uri)
                                     },
                                 };
-
-                                {
-                                    let mut list = items2.lock().unwrap();
-                                    list.push(item.clone());
-                                    add_row_to_list(&list_box2, &items2, item);
-                                    save2.write_state(&list);
-                                }
+                                list_box2.add_items(vec![item]);
+                                save2.write_state(&list_box2.items.borrow());
                             }
 
                             if !config.keep_text {
@@ -240,12 +213,8 @@ pub fn build_ui(
                                 item: ItemData::File(text),
                             };
 
-                            {
-                                let mut list = items2.lock().unwrap();
-                                list.push(item.clone());
-                                add_row_to_list(&list_box2, &items2, item);
-                                save2.write_state(&list);
-                            }
+                            list_box2.add_items(vec![item]);
+                            save2.write_state(&list_box2.items.borrow());
 
                             if !config.keep_text {
                                 placeholder2.set_visible(false);
@@ -269,139 +238,4 @@ pub fn build_ui(
 
     window.set_child(Some(&vbox));
     window.present();
-}
-
-fn list_dir(dir: &Path) -> Result<Vec<DropItem>, String> {
-    match fs::read_dir(dir) {
-        Err(e) => Err(format!("Failed to read directory {:?}: {}", dir, e)),
-        Ok(entries) => {
-            let mut items: Vec<DropItem> = entries
-                .flatten()
-                .filter_map(|entry| {
-                    let path = fs::canonicalize(&entry.path()).ok()?;
-                    let file = File::for_path(&path);
-                    let uri = file.uri().to_string();
-                    let name = file
-                        .basename()
-                        .map(|b| b.display().to_string())
-                        .unwrap_or_else(|| uri.clone());
-                    Some(DropItem {
-                        display_name: name,
-                        item: if path.is_dir() {
-                            ItemData::Dir(uri)
-                        } else {
-                            ItemData::File(uri)
-                        },
-                    })
-                })
-                .collect();
-            items.sort_by(|a, b| {
-                b.item
-                    .is_dir()
-                    .cmp(&a.item.is_dir())
-                    .then_with(|| a.display_name.cmp(&b.display_name))
-            });
-            Ok(items)
-        }
-    }
-}
-
-fn navigate_into_dir(
-    listbox: &ListBox,
-    items: &Arc<Mutex<Vec<DropItem>>>,
-    dir: &Path,
-) -> Result<(), String> {
-    while let Some(child) = listbox.first_child() {
-        listbox.remove(&child);
-    }
-
-    let new_items = list_dir(dir)?;
-
-    let mut lock = items.lock().unwrap();
-    *lock = new_items.clone();
-    drop(lock);
-
-    for item in new_items {
-        add_row_to_list(listbox, items, item);
-    }
-
-    Ok(())
-}
-
-pub fn add_row_to_list(listbox: &ListBox, items: &Arc<Mutex<Vec<DropItem>>>, item: DropItem) {
-    let row = Box::new(Orientation::Horizontal, 8);
-
-    if item.item.is_dir() {
-        let icon = Label::new(Some(" "));
-        row.append(&icon);
-    }
-
-    let name = Label::new(Some(&item.display_name));
-    name.set_hexpand(true);
-    name.set_halign(Align::Start);
-
-    let mime = Label::new(Some(item.item.mime()));
-
-    row.append(&name);
-    row.append(&mime);
-
-    let double_click = GestureClick::new();
-    let listbox2 = listbox.clone();
-    let items2 = items.clone();
-    let item2 = item.clone();
-
-    double_click.connect_released(move |gesture, count, _, _| {
-        if count < 2 {
-            return;
-        }
-        gesture.set_state(EventSequenceState::Claimed);
-        if item2.item.mime() != "text/uri-list" {
-            return;
-        }
-        if let Some(p) = File::for_uri(item2.item.uri()).path() {
-            if p.is_dir() {
-                if let Err(e) = navigate_into_dir(&listbox2, &items2, &p) {
-                    error!("{}", e);
-                };
-            }
-        }
-    });
-
-    row.add_controller(double_click);
-
-    let drag_source = DragSource::new();
-    drag_source.set_actions(DragAction::COPY);
-
-    let list_box_clone = listbox.clone();
-    let items_clone = items.clone();
-
-    drag_source.connect_prepare(move |_, _, _| {
-        let selected_items: Vec<DropItem> = list_box_clone
-            .selected_rows()
-            .iter()
-            .map(|row| {
-                let items_lock = items_clone.lock().unwrap();
-                items_lock[row.index() as usize].clone()
-            })
-            .collect();
-        let all_uris = selected_items
-            .iter()
-            .all(|i| i.item.mime() == "text/uri-list");
-        let text = selected_items
-            .iter()
-            .map(|i| i.item.uri().to_owned())
-            .collect::<Vec<String>>()
-            .join("\n");
-        if all_uris {
-            Some(ContentProvider::for_bytes(
-                "text/uri-list",
-                &Bytes::from(text.as_bytes()),
-            ))
-        } else {
-            Some(ContentProvider::for_value(&text.to_value()))
-        }
-    });
-    row.add_controller(drag_source);
-
-    listbox.append(&row);
 }
