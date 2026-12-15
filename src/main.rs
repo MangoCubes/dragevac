@@ -9,13 +9,16 @@ use std::path::PathBuf;
 use clap::{Parser, Subcommand};
 use gtk4::{
     Application,
-    gio::prelude::{ApplicationExt, ApplicationExtManual},
+    prelude::{ApplicationExt, ApplicationExtManual, GtkApplicationExt},
 };
 
 use crate::{
-    config::io::{load_config, write_config},
+    config::{
+        Config,
+        io::{load_config, write_config},
+    },
     state::StateLocation,
-    ui::build_ui,
+    ui::{build_ui, focus_window},
 };
 
 #[derive(Parser)]
@@ -87,10 +90,10 @@ fn main() {
 
     match args.command.unwrap_or_default() {
         Command::Config => {
-            let config = load_config(config_path.as_deref());
-            write_config(config_path.as_deref(), config);
+            write_config(config_path.as_deref(), Config::default());
         }
         command => {
+            let config = load_config(config_path.as_deref());
             let (location, readonly) = match command {
                 Command::Dir {
                     directory,
@@ -102,9 +105,16 @@ fn main() {
             let app = Application::builder()
                 .application_id("ch.skew.dragevac")
                 .build();
+
             app.connect_activate(move |app| {
-                build_ui(app, config_path.as_deref(), location.clone(), readonly)
+                if let Some(window) = app.active_window() {
+                    debug!("Instance already running.");
+                    focus_window(&window);
+                } else {
+                    build_ui(app, &config, location.clone(), readonly);
+                }
             });
+
             app.run_with_args::<String>(&[]);
         }
     }

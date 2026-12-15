@@ -5,40 +5,35 @@ use gtk4::gdk::{ContentFormats, Display, DragAction, FileList, Key};
 use gtk4::gio::Cancellable;
 use gtk4::gio::prelude::ApplicationExt;
 use gtk4::glib::{self, Priority, Propagation};
-use gtk4::prelude::{BoxExt, GtkWindowExt, StaticType, WidgetExt};
+use gtk4::prelude::{BoxExt, EventControllerExt, GtkWindowExt, StaticType, WidgetExt};
 use gtk4::{Align, Box, PolicyType, ScrolledWindow, Separator};
 use gtk4::{
     Application, ApplicationWindow, CssProvider, DropTargetAsync, EventControllerKey, Label,
-    Orientation,
+    Orientation, PropagationPhase,
 };
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 
-use std::path::Path;
-use std::sync::{Arc, Mutex};
-
-use crate::config::io::load_config;
+use crate::config::Config;
 use crate::helper::{copy_into, list_dir};
 use crate::state::{DropItem, ItemData, StateLocation};
 use crate::ui::card::Card;
 use crate::ui::list::ItemList;
 use crate::{debug, error};
 
-pub fn build_ui(
-    app: &Application,
-    config_path: Option<&Path>,
-    save: StateLocation,
-    readonly: bool,
-) {
-    let config = load_config(config_path);
-    let (directory, state) = match &save {
-        StateLocation::Directory(path) => (
-            Some(Arc::new(Mutex::new(path.clone()))),
-            list_dir(path).unwrap_or_else(|err| {
-                error!("{}", err);
-                vec![]
-            }),
-        ),
-        StateLocation::Free(_) => (None, save.load_state()),
+pub fn focus_window(window: &gtk4::Window) {
+    if !window.is_active() {
+        window.set_keyboard_mode(KeyboardMode::Exclusive);
+    }
+    window.present();
+}
+
+pub fn build_ui(app: &Application, config: &Config, save: StateLocation, readonly: bool) {
+    let state = match &save {
+        StateLocation::Directory(path) => list_dir(path).unwrap_or_else(|err| {
+            error!("{}", err);
+            vec![]
+        }),
+        StateLocation::Free(_) => save.load_state(),
     };
 
     debug!("Loaded config: {:?}", config);
@@ -74,6 +69,7 @@ pub fn build_ui(
     );
 
     let key_controller = EventControllerKey::new();
+    key_controller.set_propagation_phase(PropagationPhase::Capture);
     let a = app.clone();
     let w = window.clone();
 
@@ -85,6 +81,9 @@ pub fn build_ui(
             a.quit();
             Propagation::Stop
         } else {
+            if w.keyboard_mode() == KeyboardMode::Exclusive {
+                w.set_keyboard_mode(KeyboardMode::OnDemand);
+            }
             Propagation::Proceed
         }
     });
@@ -95,7 +94,8 @@ pub fn build_ui(
 
     let placeholder = Label::new(Some(&config.empty_text));
 
-    if !state.is_empty() && !config.keep_text {
+    let keep_text = config.keep_text;
+    if !state.is_empty() && !keep_text {
         placeholder.set_visible(false);
     }
 
@@ -120,8 +120,8 @@ pub fn build_ui(
 
     let cards_box = Box::new(Orientation::Horizontal, 0);
     cards_box.set_halign(Align::Center);
-    for action in config.actions {
-        cards_box.append(&Card::new(action));
+    for action in &config.actions {
+        cards_box.append(&Card::new(action.clone()));
     }
 
     vbox.append(&cards_box);
@@ -169,7 +169,7 @@ pub fn build_ui(
                                         .collect();
                                     if !items.is_empty() {
                                         list_box2.add_items(items);
-                                        if !config.keep_text {
+                                        if !keep_text {
                                             placeholder2.set_visible(false);
                                         }
                                         DragAction::COPY
@@ -217,7 +217,7 @@ pub fn build_ui(
                             list_box2.add_items(vec![item]);
                             save2.write_state(&list_box2.items.borrow());
 
-                            if !config.keep_text {
+                            if !keep_text {
                                 placeholder2.set_visible(false);
                             }
 
