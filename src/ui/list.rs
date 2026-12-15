@@ -19,10 +19,11 @@ use crate::state::DropItem;
 pub struct ItemList {
     pub items: Rc<RefCell<Vec<DropItem>>>,
     pub list_box: ListBox,
+    cwd: Option<Label>,
 }
 
 impl ItemList {
-    pub fn new(state: Vec<DropItem>) -> Self {
+    pub fn new(state: Vec<DropItem>, cwd: Option<Label>) -> Self {
         let list_box = ListBox::new();
         list_box.set_selection_mode(SelectionMode::Multiple);
 
@@ -41,6 +42,7 @@ impl ItemList {
         let ret = Self {
             items: Rc::new(RefCell::new(state)),
             list_box,
+            cwd,
         };
         ret.init_rows();
         ret
@@ -90,6 +92,9 @@ impl ItemList {
 
     fn navigate_into_dir(&self, dir: &Path) -> Result<(), String> {
         let new_items = list_dir(dir)?;
+        if let Some(cwd) = &self.cwd {
+            cwd.set_text(&dir.to_string_lossy());
+        }
 
         while let Some(child) = self.list_box.first_child() {
             self.list_box.remove(&child);

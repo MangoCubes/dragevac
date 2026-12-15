@@ -99,9 +99,18 @@ pub fn build_ui(app: &Application, config: &Config, save: StateLocation, readonl
         placeholder.set_visible(false);
     }
 
-    let list = ItemList::new(state);
-
     vbox.append(&placeholder);
+    let cwd = match &save {
+        StateLocation::Directory(path) => {
+            let path = path.canonicalize().unwrap_or_else(|_| path.clone());
+            let label = Label::new(Some(&path.to_string_lossy()));
+            label.set_ellipsize(gtk4::pango::EllipsizeMode::Middle);
+            vbox.append(&label);
+            Some(label)
+        }
+        StateLocation::Free(_) => None,
+    };
+    let list = ItemList::new(state, cwd);
 
     let scroll = ScrolledWindow::builder()
         .hscrollbar_policy(PolicyType::Never)
